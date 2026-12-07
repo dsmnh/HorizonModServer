@@ -1,7 +1,10 @@
 package com.dsmnh.mobile.modserver;
 
+import com.dsmnh.mobile.modserver.bridge.BridgeConfig;
 import com.dsmnh.mobile.modserver.node.NodeApi;
 import com.dsmnh.mobile.modserver.node.NodeJson;
+import com.dsmnh.mobile.modserver.tab.SuTabReporter;
+import com.dsmnh.mobile.modserver.tab.TabConfig;
 import com.dsmnh.mobile.modserver.node.NodeClient;
 import com.dsmnh.mobile.modserver.node.NodeConfig;
 import com.dsmnh.mobile.modserver.node.NodeCredentialStore;
@@ -44,6 +47,11 @@ public final class HorizonModServer {
     private TeamMode.Mode teamMode = TeamMode.Mode.SU;
     private OfficialTeamReporter officialReporter;
     private OfficialTeamWorlds officialWorlds;
+    /** 代理桥连接参数与 TAB 上报参数（配置 [bridge] / [tab] 段）。 */
+    private BridgeConfig bridgeConfig = BridgeConfig.defaults();
+    private TabConfig tabConfig = TabConfig.defaults();
+    /** TAB 上报器；代理桥或上报未启用时为 null。 */
+    private SuTabReporter tabReporter;
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
@@ -60,6 +68,22 @@ public final class HorizonModServer {
         String configuredMode = config.get("team", "mode", "auto",
                 "队伍来源：auto/official 用 GTNHLib 官方队伍，su 用 ServerUtilities；"
                         + "official 在缺少 GTNHLib 时停用队伍链路").getString();
+        bridgeConfig = BridgeConfig.of(
+                config.get("bridge", "enabled", false,
+                        "启用代理桥：向 HorizonBridge 上报 TAB 数据").getBoolean(),
+                config.get("bridge", "host", BridgeConfig.DEFAULT_HOST,
+                        "代理桥地址").getString(),
+                config.get("bridge", "port", BridgeConfig.DEFAULT_PORT,
+                        "代理桥端口，与 HorizonBridge 的 port 保持一致").getInt(),
+                config.get("bridge", "secret", BridgeConfig.DEFAULT_SECRET,
+                        "代理桥共享密钥，与 HorizonBridge 的 secret 保持一致").getString());
+        tabConfig = TabConfig.of(
+                config.get("tab", "enabled", true,
+                        "上报 TAB 页眉页脚与队伍表").getBoolean(),
+                config.get("tab", "intervalTicks", TabConfig.DEFAULT_INTERVAL_TICKS,
+                        "周期重发间隔（tick），用于代理重启后恢复文案").getInt(),
+                config.get("tab", "voltage", true,
+                        "随队伍表上报电压档位").getBoolean());
         if (config.hasChanged()) {
             config.save();
         }
@@ -73,6 +97,14 @@ public final class HorizonModServer {
         queue.register();
         MinecraftForge.EVENT_BUS.register(this);
         tickMonitor.register();
+        if (bridgeConfig.enabled && tabConfig.enabled) {
+            tabReporter = SuTabReporter.mount(bridgeConfig, tabConfig, teamMode, queue);
+            // ServerTickEvent 由 FML 总线派发，与 MainThreadQueue、TickMonitor 同一总线
+            cpw.mods.fml.common.FMLCommonHandler.instance().bus().register(tabReporter);
+        } else {
+            LOG.info("TAB 上报未启用（[bridge] enabled={}，[tab] enabled={}）",
+                    bridgeConfig.enabled, tabConfig.enabled);
+        }
         if (teamMode == TeamMode.Mode.OFFICIAL) {
             officialReporter = new OfficialTeamReporter(new OfficialTeamReporter.Source() {
                 @Override
@@ -232,11 +264,17 @@ public final class HorizonModServer {
     @cpw.mods.fml.common.eventhandler.SubscribeEvent
     public void onPlayerLoggedIn(cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent event) {
         reportPlayerNames(null);
+        if (tabReporter != null) {
+            tabReporter.onPlayerJoined(event.player);
+        }
     }
 
     @cpw.mods.fml.common.eventhandler.SubscribeEvent
     public void onPlayerLoggedOut(cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent event) {
         reportPlayerNames(event.player.getUniqueID().toString());
+        if (tabReporter != null) {
+            tabReporter.onPlayerLeft();
+        }
     }
 
     /** 主线程采集玩家名，后台线程上报；excludeUuid 用于排除刚离线的玩家。 */
@@ -269,6 +307,10 @@ public final class HorizonModServer {
 
     @Mod.EventHandler
     public void serverStarted(FMLServerStartedEvent event) {
+        // 代理桥与节点平面相互独立：无节点凭证时 TAB 上报照常工作
+        if (tabReporter != null) {
+            tabReporter.start();
+        }
         NodeCredentialStore store = new NodeCredentialStore(credentialFile.toPath());
         if (store.load() == null) {
             LOG.info("尚无节点凭证：请由服主在后端控制台签发注册码后执行 /dsmnhmobile register <码>");
@@ -279,6 +321,9 @@ public final class HorizonModServer {
 
     @Mod.EventHandler
     public void serverStopping(FMLServerStoppingEvent event) {
+        if (tabReporter != null) {
+            tabReporter.stop();
+        }
         if (metricsExecutor != null) {
             metricsExecutor.shutdownNow();
             metricsExecutor = null;
