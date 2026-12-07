@@ -98,6 +98,9 @@ public final class HorizonModServer {
         queue = new MainThreadQueue();
         queue.register();
         MinecraftForge.EVENT_BUS.register(this);
+        // 玩家登录/退出是 FML 总线事件（不是 Forge 总线）：只注册前一条时
+        // onPlayerLoggedIn / onPlayerLoggedOut 永不触发，玩家名上报与 TAB 名单随之停在登录那一刻。
+        cpw.mods.fml.common.FMLCommonHandler.instance().bus().register(this);
         tickMonitor.register();
         if (bridgeConfig.enabled && tabConfig.enabled) {
             tabReporter = SuTabReporter.mount(bridgeConfig, tabConfig, teamMode, queue);
