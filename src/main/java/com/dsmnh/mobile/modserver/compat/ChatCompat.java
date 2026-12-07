@@ -10,7 +10,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 聊天模组兼容层：反射读取队伍名、队伍颜色、电压档位与世界名。
+ * 聊天模组兼容层：反射读取队伍名、队伍颜色、电压档位与世界名，并调用跨服公屏渲染桥。
  *
  * <p>不引入编译期依赖，聊天模组缺失或版本不匹配时各入口返回空值，不向调用方抛异常。
  * 电压计算要读 BetterQuesting 任务库（读操作无锁），只能在主线程经 {@link #primeVoltage}
@@ -21,6 +21,7 @@ public final class ChatCompat {
     private static final String TEAM_INFO = "com.dsmnh.mobile.chat.chat.TeamInfo";
     private static final String VOLTAGE_INFO = "com.dsmnh.mobile.chat.chat.VoltageInfo";
     private static final String CHAT_FORMAT = "com.dsmnh.mobile.chat.chat.ChatFormat";
+    private static final String CHAT_RELAY = "com.dsmnh.mobile.chat.relay.ChatRelay";
 
     private static final AtomicBoolean VOLTAGE_WARNED = new AtomicBoolean();
 
@@ -33,6 +34,7 @@ public final class ChatCompat {
     private static Method mVoltageLabel;
     private static Method mVoltageRefresh;
     private static Method mWorldName;
+    private static Method mRenderNodeMessage;
 
     private ChatCompat() {
     }
@@ -89,6 +91,15 @@ public final class ChatCompat {
             mWorldName = Class.forName(CHAT_FORMAT).getMethod("worldName", EntityPlayerMP.class);
         } catch (Throwable ignored) {
             // 世界名仅用于诊断日志
+        }
+        try {
+            // 契约 1.6.7 起的跨服公屏渲染桥：入参全部是字符串，返回聊天组件
+            mRenderNodeMessage = Class.forName(CHAT_RELAY).getMethod("renderNodeMessage",
+                    String.class, String.class, String.class, String.class, String.class,
+                    String.class, String.class, String.class, String.class, String.class,
+                    String.class);
+        } catch (Throwable ignored) {
+            // 旧版聊天模组没有该桥：远端消息继续用固定前缀的纯文本
         }
     }
 
@@ -154,6 +165,38 @@ public final class ChatCompat {
             return name == null ? "" : String.valueOf(name);
         } catch (Throwable t) {
             return "";
+        }
+    }
+
+    /**
+     * 把一条跨服公屏消息交给聊天模组渲染：按来源服的样式表渲染并整条灰化。
+     *
+     * <p>参数与 {@code ChatRelay.renderNodeMessage} 一致；桥按入参组装组件，不读世界与玩家对象，
+     * 因此可在任意线程调用。聊天模组未安装、版本不含该桥或渲染失败时返回 {@code null}，
+     * 由调用方回退固定前缀的纯文本。
+     *
+     * @param senderName 发送者显示名，为空时桥不渲染
+     * @param world      世界显示名
+     * @param worldId    世界标识；节点平面不携带该键，传空串
+     * @param worldDim   维度标识
+     * @param voltage    电压档位文本
+     * @param teamSource 队伍来源，仅随签名对齐
+     * @param ruleName   来源服的规则名；节点平面不携带该键，传空串
+     */
+    public static net.minecraft.util.IChatComponent renderNodeMessage(String senderName, String text,
+            String srv, String world, String worldId, String worldDim, String voltage,
+            String team, String teamColor, String teamSource, String ruleName) {
+        check();
+        if (mRenderNodeMessage == null || senderName == null || senderName.isEmpty()) {
+            return null;
+        }
+        try {
+            Object line = mRenderNodeMessage.invoke(null, senderName, text, srv, world, worldId,
+                    worldDim, voltage, team, teamColor, teamSource, ruleName);
+            return line instanceof net.minecraft.util.IChatComponent
+                    ? (net.minecraft.util.IChatComponent) line : null;
+        } catch (Throwable t) {
+            return null;
         }
     }
 

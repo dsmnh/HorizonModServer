@@ -1,6 +1,8 @@
 package com.dsmnh.mobile.modserver;
 
 import com.dsmnh.mobile.modserver.bridge.BridgeConfig;
+import com.dsmnh.mobile.modserver.chat.NodeChatLine;
+import com.dsmnh.mobile.modserver.compat.ChatCompat;
 import com.dsmnh.mobile.modserver.node.NodeApi;
 import com.dsmnh.mobile.modserver.node.NodeJson;
 import com.dsmnh.mobile.modserver.tab.SuTabReporter;
@@ -375,19 +377,18 @@ public final class HorizonModServer {
 
             @Override
             public void onChatMessage(String from, com.fasterxml.jackson.databind.JsonNode event) {
-                // chat 流下行：App 公聊→游戏内显示（契约 1.4.0）。主线程投递。
-                String text = event.path("text").asText();
-                String srv = event.path("srv").asText("");
-                // 1.6.4：跨服公屏可带队伍标签，颜色取来源服的队伍色
-                String team = event.path("team").asText("");
-                String teamColor = event.path("teamColor").asText("b");
+                // chat 流下行：App 公聊与其它子服的公屏→游戏内显示（契约 1.4.0）。主线程投递。
+                // 本线程只取字段：1.6.4 的队伍标签、1.6.7 的世界显示名、维度与电压。
+                final NodeChatLine.Fields fields = NodeChatLine.Fields.of(event);
                 queue.enqueue(() -> {
                     net.minecraft.server.MinecraftServer server = net.minecraft.server.MinecraftServer.getServer();
                     if (server != null && server.getConfigurationManager() != null) {
-                        String tag = team.isEmpty() ? "" : "§" + teamColor + "[" + team + "]§r ";
-                        String display = "§b[Horizon]§r " + (srv.isEmpty() ? "" : "§7[" + srv + "]§r ") + tag + text;
-                        server.getConfigurationManager().sendChatMsg(
-                                new net.minecraft.util.ChatComponentText(display));
+                        // 渲染桥优先：按来源服的样式表渲染并整条灰化，世界、维度与电压进悬停；
+                        // 聊天模组未安装、版本不含该桥或没有发送者显示名时回落固定前缀的纯文本
+                        NodeChatLine.Line line = NodeChatLine.compose(fields, ChatCompat::renderNodeMessage);
+                        server.getConfigurationManager().sendChatMsg(line.viaBridge()
+                                ? (net.minecraft.util.IChatComponent) line.rendered
+                                : new net.minecraft.util.ChatComponentText(line.fallbackText()));
                     }
                 });
             }
